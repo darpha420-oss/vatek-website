@@ -36,26 +36,26 @@ if ($LASTEXITCODE -ne 0 -or $who -match "not authenticated") {
 }
 Write-Host "Sessao Cloudflare autenticada."
 
-Write-Host "=== 2/6 Base de dados D1 (vatek-cms) ===" -ForegroundColor Cyan
+Write-Host "=== 2/6 Base de dados D1 (vatek-db) ===" -ForegroundColor Cyan
 $databaseId = $null
 try {
     $listJson = Invoke-Wrangler d1 list --json
     $start = $listJson.IndexOf("[")
     if ($start -ge 0) {
         $dbs = $listJson.Substring($start) | ConvertFrom-Json
-        $existing = $dbs | Where-Object { $_.name -eq "vatek-cms" } | Select-Object -First 1
+        $existing = $dbs | Where-Object { $_.name -eq "vatek-db" } | Select-Object -First 1
         if ($existing) { $databaseId = $existing.uuid }
     }
 } catch { }
 
 if (-not $databaseId) {
-    $created = Invoke-Wrangler d1 create vatek-cms
+    $created = Invoke-Wrangler d1 create vatek-db
     if ($created -match "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") {
         $databaseId = $Matches[0]
     }
 }
 if (-not $databaseId) {
-    Write-Host "Nao foi possivel criar ou encontrar a base D1 'vatek-cms'. Detalhe:" -ForegroundColor Red
+    Write-Host "Nao foi possivel criar ou encontrar a base D1 'vatek-db'. Detalhe:" -ForegroundColor Red
     Write-Host $created
     exit 1
 }

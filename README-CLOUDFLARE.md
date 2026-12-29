@@ -3,7 +3,7 @@
 Este pacote já leva o site preparado para **Cloudflare Workers + D1 + R2**:
 
 - **Worker:** site, blog, painel `/admin` e APIs (`/api/contact`, `/api/agent`, `/media/*`).
-- **D1 (`vatek-cms`):** artigos, categorias, mensagens de contacto, utilizadores, tokens e limites de tentativas. Cria as tabelas e o conteúdo inicial sozinha no primeiro arranque.
+- **D1 (`vatek-db`):** artigos, categorias, mensagens de contacto, utilizadores, tokens e limites de tentativas. Cria as tabelas e o conteúdo inicial sozinha no primeiro arranque.
 - **R2 (`vatek-media`):** imagens carregadas no painel.
 - **`.output/`:** build já compilado (o mesmo que foi testado com o `wrangler` local).
 
@@ -30,18 +30,13 @@ O script abre o login da Cloudflare no browser, cria a base D1 e o balde R2 (ou 
 npx --yes wrangler@4.176.1 login
 ```
 
-### 2. Criar a base de dados D1
+### 2. Configurar e inicializar a base de dados D1
 
 ```powershell
-npx --yes wrangler@4.176.1 d1 create vatek-cms
+npx --yes wrangler@4.176.1 d1 execute vatek-db --remote --file=scripts/d1-schema.sql
 ```
 
-Copie o `database_id` devolvido (formato `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) e substitua o valor `00000000-0000-0000-0000-000000000000` **nos dois ficheiros**:
-
-- `wrangler.jsonc`
-- `.output/server/wrangler.json`
-
-(Se preferir editar só `wrangler.jsonc`, corrija-o e corra `npm install` e `npm run build` antes de publicar.)
+O `wrangler.jsonc` já aponta para a base existente `vatek-db`. Este comando cria as tabelas do CMS na base remota.
 
 ### 3. Criar o balde R2 para imagens
 

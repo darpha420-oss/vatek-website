@@ -17,7 +17,7 @@
     "cms:password": "node scripts/set-admin-password.mjs",
     "cms:typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "deploy": "npm run build && npx wrangler deploy",
-    "db:init": "npx wrangler d1 execute vatek-cms --remote --file=scripts/d1-schema.sql",
+    "db:init": "npx wrangler d1 execute vatek-db --remote --file=scripts/d1-schema.sql",
     "preview:worker": "npx wrangler dev -c .output/server/wrangler.json"
   },
   "dependencies": {

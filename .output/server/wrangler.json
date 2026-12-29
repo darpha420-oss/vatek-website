@@ -23,8 +23,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "vatek-cms",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_name": "vatek-db",
+      "database_id": "a8d15ec6-0d78-4789-964d-8b30244a749d"
     }
   ],
   "r2_buckets": [

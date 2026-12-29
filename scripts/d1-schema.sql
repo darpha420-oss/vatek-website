@@ -1,6 +1,6 @@
 -- Esquema do CMS VATEK para Cloudflare D1.
 -- Executar (opcional; a aplicação cria as tabelas no primeiro arranque):
---   npx wrangler d1 execute vatek-cms --remote --file=scripts/d1-schema.sql
+--   npx wrangler d1 execute vatek-db --remote --file=scripts/d1-schema.sql
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
