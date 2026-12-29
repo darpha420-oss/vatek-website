@@ -3,18 +3,14 @@
   "name": "vatek-website",
   "compatibility_date": "2025-09-24",
   "compatibility_flags": ["nodejs_compat"],
-  "main": "@tanstack/react-start/server-entry",
+  "main": ".output/server/index.mjs",
+  "no_bundle": true,
+  "rules": [{ "type": "ESModule", "globs": ["**/*.mjs", "**/*.js"] }],
+  "assets": { "binding": "ASSETS", "directory": ".output/public" },
   "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "vatek-cms",
-      "database_id": "00000000-0000-0000-0000-000000000000"
-    }
+    { "binding": "DB", "database_name": "vatek-cms", "database_id": "00000000-0000-0000-0000-000000000000" }
   ],
   "r2_buckets": [
-    {
-      "binding": "MEDIA",
-      "bucket_name": "vatek-media"
-    }
+    { "binding": "MEDIA", "bucket_name": "vatek-media" }
   ]
 }

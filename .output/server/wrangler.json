@@ -6,6 +6,20 @@
     "nodejs_compat"
   ],
   "main": "index.mjs",
+  "no_bundle": true,
+  "rules": [
+    {
+      "type": "ESModule",
+      "globs": [
+        "**/*.mjs",
+        "**/*.js"
+      ]
+    }
+  ],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../public"
+  },
   "d1_databases": [
     {
       "binding": "DB",
@@ -17,20 +31,6 @@
     {
       "binding": "MEDIA",
       "bucket_name": "vatek-media"
-    }
-  ],
-  "assets": {
-    "binding": "ASSETS",
-    "directory": "..\\public"
-  },
-  "no_bundle": true,
-  "rules": [
-    {
-      "type": "ESModule",
-      "globs": [
-        "**/*.mjs",
-        "**/*.js"
-      ]
     }
   ]
 }
