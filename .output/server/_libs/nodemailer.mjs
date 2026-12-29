@@ -440,7 +440,7 @@ class Cookies {
     if (!cookie.expires) {
       cookie.expires = new Date(Date.now() + (Number(this.options.sessionTimeout || SESSION_TIMEOUT) || SESSION_TIMEOUT) * 1e3);
     }
-    if (urlparts.protocol !== "https:" && (cookie.secure || this.cookies.some((stored) => stored.secure && this.compare(stored, cookie)))) {
+    if (urlparts.protocol !== "https:" && (cookie.secure || this.cookies.some((stored) => stored.secure && this.shadows(cookie, stored)))) {
       return false;
     }
     return this.add(cookie);
@@ -522,10 +522,12 @@ class Cookies {
           }
           cookie.domain = domain;
           break;
-        case "max-age":
-          cookie.expires = new Date(Date.now() + (Number(value) || 0) * 1e3);
+        case "max-age": {
+          const delta = Number(value) || 0;
+          cookie.expires = delta > 0 ? new Date(Date.now() + delta * 1e3) : /* @__PURE__ */ new Date(0);
           hasMaxAge = true;
           break;
+        }
         case "secure":
           cookie.secure = true;
           break;
@@ -596,6 +598,32 @@ class Cookies {
     return a.name === b.name && a.path === b.path && a.domain === b.domain;
   }
   /**
+   * Checks if a cookie a non-secure url sets would stand in for a stored one, which is what
+   * RFC 6265bis section 5.7 refuses when the stored cookie is Secure: the same name, either
+   * domain domain-matching the other, and the new path path-matching the stored one. Comparing
+   * as the same cookie was not enough. A cookie set with a Domain attribute is stored with a
+   * leading dot and a host-only one without, so adding or dropping the attribute, or naming a
+   * subdomain or a deeper path, left a second cookie of that name next to the Secure one, and
+   * both went out on the next https request
+   *
+   * @param cookie Cookie being set
+   * @param stored Cookie in the jar
+   * @returns True, if the new cookie would shadow the stored one
+   */
+  shadows(cookie, stored) {
+    if (cookie.name !== stored.name) {
+      return false;
+    }
+    const a = (cookie.domain || "").replace(/^\./, "");
+    const b = (stored.domain || "").replace(/^\./, "");
+    if (a !== b && !a.endsWith("." + b) && !b.endsWith("." + a)) {
+      return false;
+    }
+    const path2 = cookie.path || "/";
+    const storedPath = stored.path || "/";
+    return path2 === storedPath || path2.startsWith(storedPath) && (storedPath.endsWith("/") || path2.charAt(storedPath.length) === "/");
+  }
+  /**
    * Checks if a cookie is expired
    *
    * @param cookie Cookie object to check against
@@ -623,7 +651,7 @@ class Cookies {
   }
 }
 const name = "nodemailer";
-const version = "10.6.6";
+const version = "10.6.11";
 const homepage = "https://nodemailer.com/";
 const ECONNECTION = "ECONNECTION";
 const ETIMEDOUT = "ETIMEDOUT";
@@ -1268,6 +1296,35 @@ const getLogger = (options, defaults) => {
   });
   return response;
 };
+function percentDecode(value) {
+  const input = Buffer.from(value);
+  if (!value.includes("%")) {
+    return input;
+  }
+  let length = 0;
+  for (let i = 0; i < input.length; i++) {
+    if (input[i] === 37 && i + 2 < input.length) {
+      const high = hexValue(input[i + 1]);
+      const low = high >= 0 ? hexValue(input[i + 2]) : -1;
+      if (low >= 0) {
+        input[length++] = high * 16 + low;
+        i += 2;
+        continue;
+      }
+    }
+    input[length++] = input[i];
+  }
+  return input.subarray(0, length);
+}
+function hexValue(code) {
+  if (code >= 48 && code <= 57) {
+    return code - 48;
+  }
+  if (code >= 65 && code <= 70) {
+    return code - 65 + 10;
+  }
+  return code >= 97 && code <= 102 ? code - 97 + 10 : -1;
+}
 const callbackPromise = (resolve2, reject) => function(...args) {
   const err = args.shift();
   if (err) {
@@ -1313,15 +1370,10 @@ const parseDataURI = (uri) => {
   }
   let bufferData;
   try {
-    if (encoding === "base64") {
-      const base64Data = data.includes("%") ? data.replace(/%([0-9a-f]{2})/gi, (match, hex) => String.fromCharCode(parseInt(hex, 16))) : data;
-      bufferData = Buffer.from(base64Data, "base64");
+    if (encoding !== "base64") {
+      bufferData = percentDecode(data);
     } else {
-      try {
-        bufferData = Buffer.from(decodeURIComponent(data));
-      } catch (_decodeError) {
-        bufferData = Buffer.from(data);
-      }
+      bufferData = Buffer.from(data.includes("%") ? percentDecode(data).toString("latin1") : data, "base64");
     }
   } catch (_bufferError) {
     bufferData = Buffer.alloc(0);
@@ -1530,6 +1582,7 @@ function createDefaultLogger(levels) {
   return logger;
 }
 const URL_PARSER_UNSAFE = /[/\\?#%\x00-\x20\x7F]/;
+const NON_ASCII = /[^\x00-\x7F]/;
 const MAX_DOMAIN_LENGTH = 253;
 const MAX_LABEL_LENGTH = 63;
 function exceedsDomainLimits(domain) {
@@ -1546,7 +1599,8 @@ function exceedsDomainLimits(domain) {
   return total > MAX_DOMAIN_LENGTH;
 }
 function normalizeDomain(domain, toUnicode$1) {
-  if (typeof urlModule.domainToASCII === "function" && typeof urlModule.domainToUnicode === "function" && !URL_PARSER_UNSAFE.test(domain)) {
+  const hasMapper = typeof urlModule.domainToASCII === "function" && typeof urlModule.domainToUnicode === "function";
+  if (hasMapper && !URL_PARSER_UNSAFE.test(domain)) {
     const ascii = urlModule.domainToASCII(domain);
     const mapped = ascii && toUnicode$1 ? urlModule.domainToUnicode(ascii) : ascii;
     if (mapped) {
@@ -1554,6 +1608,9 @@ function normalizeDomain(domain, toUnicode$1) {
     }
   }
   domain = domain.toLowerCase();
+  if (hasMapper && NON_ASCII.test(domain)) {
+    return domain;
+  }
   if (exceedsDomainLimits(domain)) {
     return domain;
   }
@@ -4457,6 +4514,7 @@ const TOKEN_NO_BREAK = 2;
 const TOKEN_DIRTY = 4;
 const TOKEN_ESCAPES = 8;
 const TOKEN_STARTS_ESCAPED = 16;
+const TOKEN_BROKEN = 32;
 class TokenList {
   constructor(str) {
     this.str = str;
@@ -4528,6 +4586,12 @@ class TokenList {
     return (this.slots[index * 3] & TOKEN_NO_BREAK) !== 0;
   }
   /**
+   * Whether the value of a text run is joined across a character that ended it, see TOKEN_BROKEN
+   */
+  broken(index) {
+    return (this.slots[index * 3] & TOKEN_BROKEN) !== 0;
+  }
+  /**
    * Value of a token
    */
   value(index) {
@@ -4554,6 +4618,42 @@ function _quoteLocalPart(address) {
   }
   return '"' + user.replace(/["\\]/g, "\\$&") + '"@' + address.substr(lastAt + 1);
 }
+function _countAddrSpecAts(value, ats, afterAt) {
+  let literal = false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (literal) {
+      literal = code !== 93;
+    } else if (code === 91 && afterAt) {
+      literal = true;
+    } else if (code === 64) {
+      if (++ats > 1) {
+        return -1;
+      }
+      afterAt = true;
+    } else if (_isSpaceCode(code)) {
+      ats = 0;
+    } else {
+      afterAt = false;
+    }
+  }
+  return ats;
+}
+function _localHoldsAt(address) {
+  const at = _domainAt(address);
+  let quoted = false;
+  for (let i = 0; i < at; i++) {
+    const chr = address.charAt(i);
+    if (quoted && chr === "\\") {
+      i++;
+    } else if (chr === '"') {
+      quoted = !quoted;
+    } else if (chr === "@" && !quoted) {
+      return true;
+    }
+  }
+  return false;
+}
 const HAS_WHITESPACE = /\s/;
 const QUOTED_LOCAL_ADDR = /^("(?:[^"\\]|\\[\s\S])*"@\S+)(?:\s+([\s\S]+))?$/;
 const ADDR_SPEC = /^[^@\s]+@[^@\s]+$/;
@@ -4576,7 +4676,22 @@ function _isFoldingGap(str, from, to) {
       return false;
     }
   }
-  return true;
+  return !_hasHardBreak(str, from, to);
+}
+function _hasHardBreak(str, from, to) {
+  for (let i = from; i < to; i++) {
+    const code = str.charCodeAt(i);
+    if (code === 13 || code === 10) {
+      const next = code === 13 && str.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
+      if (next >= to || str.charCodeAt(next) !== 32 && str.charCodeAt(next) !== 9) {
+        return true;
+      }
+      i = next;
+    } else if (code < 32 && code !== 9) {
+      return true;
+    }
+  }
+  return false;
 }
 function _isDroppedCode(code) {
   return code < 32 || code === 127 || _isSpaceCode(code);
@@ -4609,7 +4724,7 @@ function _joinAtSpacing(value, at) {
     end++;
   }
   const joined = start === at && end === at + 1 ? value : value.slice(0, start) + "@" + value.slice(end);
-  return _joinDomainDotSpacing(joined, start);
+  return _joinLocalDotSpacing(_joinDomainDotSpacing(joined, start), start);
 }
 const ASCII_ATEXT = new Uint8Array(128);
 for (let code = 33; code < 127; code++) {
@@ -4617,6 +4732,15 @@ for (let code = 33; code < 127; code++) {
 }
 function _isAtextCode(code) {
   return code < 128 ? ASCII_ATEXT[code] === 1 : !_isSpaceCode(code);
+}
+function _dropFoldingSpace(value, from, to) {
+  let result = "";
+  for (let k = from; k < to; k++) {
+    if (!_isFoldingSpaceCode(value.charCodeAt(k))) {
+      result += value.charAt(k);
+    }
+  }
+  return result;
 }
 function _joinDomainDotSpacing(value, at) {
   const len = value.length;
@@ -4650,13 +4774,40 @@ function _joinDomainDotSpacing(value, at) {
   if (!spaced) {
     return value;
   }
-  let domain = "";
-  for (let k = at + 1; k < pos; k++) {
-    if (!_isFoldingSpaceCode(value.charCodeAt(k))) {
-      domain += value.charAt(k);
+  return value.slice(0, at + 1) + _dropFoldingSpace(value, at + 1, pos) + value.slice(pos);
+}
+function _joinLocalDotSpacing(value, at) {
+  let pos = at;
+  let spaced = false;
+  for (; ; ) {
+    const labelEnd = pos;
+    while (pos > 0 && _isAtextCode(value.charCodeAt(pos - 1))) {
+      pos--;
     }
+    if (pos === labelEnd) {
+      break;
+    }
+    let prev = pos;
+    while (prev > 0 && _isFoldingSpaceCode(value.charCodeAt(prev - 1))) {
+      prev--;
+    }
+    if (prev === 0 || value.charCodeAt(prev - 1) !== 46) {
+      break;
+    }
+    prev--;
+    while (prev > 0 && _isFoldingSpaceCode(value.charCodeAt(prev - 1))) {
+      prev--;
+    }
+    if (prev === 0 || !_isAtextCode(value.charCodeAt(prev - 1))) {
+      break;
+    }
+    spaced = spaced || prev !== pos - 1;
+    pos = prev;
   }
-  return value.slice(0, at + 1) + domain + value.slice(pos);
+  if (!spaced) {
+    return value;
+  }
+  return value.slice(0, pos) + _dropFoldingSpace(value, pos, at) + value.slice(at);
 }
 function _collapseAtSpacing(value) {
   const quoted = LEADING_QUOTED_STRING.exec(value);
@@ -4726,20 +4877,21 @@ function _looseAddressStart(text) {
 function _recoverAddrSpec(data) {
   data.address = _collapseAtSpacing(data.address);
   if (!HAS_WHITESPACE.test(data.address)) {
-    return;
+    return false;
   }
   let address;
+  let splitAtDot = false;
   let rest;
   const quoted = data.address.match(QUOTED_LOCAL_ADDR);
   if (quoted) {
     if (!quoted[2]) {
-      return;
+      return false;
     }
     address = quoted[1];
     rest = [quoted[2]];
   } else {
     if (data.address.indexOf('"') >= 0) {
-      return;
+      return false;
     }
     const parts = data.address.split(/\s+/);
     let addrIndex = parts.findIndex(_isAddrSpec);
@@ -4747,16 +4899,41 @@ function _recoverAddrSpec(data) {
       addrIndex = parts.findIndex((part) => LOOSE_ADDR_SPEC.test(part));
     }
     if (addrIndex < 0) {
-      return;
+      return false;
     }
+    splitAtDot = _dotAtEdge(parts[addrIndex], parts.slice(0, addrIndex).join(" "), parts.slice(addrIndex + 1).join(" "));
     address = parts.splice(addrIndex, 1)[0];
     rest = parts;
   }
   data.address = address;
   data.text = [data.text].concat(rest).filter((part) => part).join(" ");
+  return splitAtDot || rest.some((part) => part !== address && part.indexOf("@") >= 0);
+}
+function _dotJoins(left, right) {
+  left = left.trimEnd();
+  right = right.trimStart();
+  if (!left || !right) {
+    return false;
+  }
+  const leftEnd = left.charCodeAt(left.length - 1);
+  const rightStart = right.charCodeAt(0);
+  if (leftEnd === 46) {
+    const beyond2 = left.slice(0, -1).trimEnd();
+    return beyond2 !== "" && _isAtextCode(beyond2.charCodeAt(beyond2.length - 1)) && _isAtextCode(rightStart);
+  }
+  const beyond = right.slice(1).trimStart();
+  return rightStart === 46 && beyond !== "" && _isAtextCode(beyond.charCodeAt(0)) && _isAtextCode(leftEnd);
+}
+function _dotAtEdge(address, before, after) {
+  return _dotJoins(before, address) || _dotJoins(address, after);
 }
 function _stripAddressComments(address) {
   const comments = [];
+  let atSeen = false;
+  let openedGlued = false;
+  let closedGlued = false;
+  let gluedSplit = false;
+  let ambiguous = false;
   let result = "";
   let comment = "";
   let depth = 0;
@@ -4778,10 +4955,17 @@ function _stripAddressComments(address) {
         comments.push(comment.trim());
         comment = "";
         pendingSpace = lastChar !== "@";
+        closedGlued = openedGlued;
       } else {
         comment += chr;
       }
       continue;
+    }
+    if (closedGlued && chr !== "(") {
+      closedGlued = false;
+      if (!closer && !atSeen && _isAtextCode(address.charCodeAt(i))) {
+        gluedSplit = true;
+      }
     }
     if (pendingSpace && chr !== "(") {
       pendingSpace = false;
@@ -4808,7 +4992,11 @@ function _stripAddressComments(address) {
       closer = "]";
     } else if (chr === "(") {
       depth = 1;
+      openedGlued = pendingSpace ? closedGlued : !atSeen && lastChar !== "" && _isAtextCode(lastChar.charCodeAt(0));
       continue;
+    } else if (chr === "@") {
+      atSeen = true;
+      ambiguous = ambiguous || gluedSplit;
     } else if (chr === "<") {
       result = "";
       lastChar = "";
@@ -4816,6 +5004,9 @@ function _stripAddressComments(address) {
       firstChar = "";
       quoteSeen = false;
       routeEnd = -1;
+      atSeen = false;
+      gluedSplit = false;
+      ambiguous = false;
       continue;
     }
     result += chr;
@@ -4829,8 +5020,9 @@ function _stripAddressComments(address) {
   }
   if (depth) {
     comments.push(comment.trim());
+    ambiguous = ambiguous || comment.indexOf("@") >= 0;
   }
-  return { address: result.trim(), comments: comments.filter((text) => text) };
+  return { address: result.trim(), comments: comments.filter((text) => text), ambiguous };
 }
 function _collectAddressParts(tokens, from, to) {
   let state = "text";
@@ -4839,14 +5031,24 @@ function _collectAddressParts(tokens, from, to) {
     comment: [],
     text: [],
     textWasQuoted: [],
-    quotedLocalAt: []
+    textEndsDot: [],
+    quotedLocalAt: [],
+    ambiguous: false,
+    atAfterAddress: false,
+    quotedAtGlued: false,
+    textBroken: false,
+    textSecondAt: false
   };
   let insideQuotes = false;
+  let commentGlued = false;
   let lastTextPureQuoted = false;
   let lastTextHasAt = false;
   let lastTextOpen = false;
+  let lastTextAts = 0;
+  let angleHeldAddress = true;
   let gapFrom = 0;
   let gapsFolding = true;
+  let textEnd = 0;
   const lastChars = { address: "", comment: "", text: "" };
   for (let i = from; i < to; i++) {
     const value = tokens.value(i);
@@ -4858,8 +5060,12 @@ function _collectAddressParts(tokens, from, to) {
           state = "address";
           insideQuotes = false;
           lastTextOpen = false;
+          angleHeldAddress = false;
           break;
         case "(":
+          if (!(prevOperator === ")" && prevNoBreak)) {
+            commentGlued = state === "text" && lastTextOpen && _isAtextCode(lastChars.text.charCodeAt(0)) && _isAtextCode(tokens.str.charCodeAt(tokens.contentStart(i) - 1));
+          }
           state = "comment";
           insideQuotes = false;
           gapsFolding = gapsFolding && _isFoldingGap(tokens.str, gapFrom, tokens.contentStart(i));
@@ -4880,11 +5086,51 @@ function _collectAddressParts(tokens, from, to) {
           break;
       }
     } else {
-      const opensAfterEmptyQuotedString = prevOperator === '"' && prevNoBreak && i > from + 1 && tokens.operatorAt(i - 2) === '"';
+      const emptyPairOpener = prevNoBreak && i > from + 1 ? tokens.operatorAt(i - 2) : "";
+      const opensAfterEmptyQuotedString = prevOperator === '"' && emptyPairOpener === '"';
+      const afterEmptyAngleAddr = prevOperator === ">" && prevNoBreak && !angleHeldAddress;
+      if (state === "text" && !insideQuotes && lastTextHasAt && (opensAfterEmptyQuotedString || afterEmptyAngleAddr)) {
+        data.ambiguous = true;
+      }
+      if (state === "address" && !angleHeldAddress) {
+        angleHeldAddress = _stripAddressComments(value).address !== "";
+      }
+      if (tokens.broken(i)) {
+        if (state === "address") {
+          data.ambiguous = true;
+        } else {
+          data.textBroken = true;
+        }
+      }
       const parts = data[state];
-      const secondAt = lastTextHasAt && prevOperator === ")" && value.indexOf("@") >= 0;
-      const joinsDomain = !secondAt && lastTextOpen && lastTextHasAt && prevOperator === ")" && (lastChars.text === "." || value.charAt(0) === ".") && gapsFolding && _isFoldingGap(tokens.str, gapFrom, tokens.contentStart(i));
-      const joins = joinsDomain || !secondAt && prevNoBreak && parts.length > 0 && (prevOperator !== ")" || lastChars[state] === "@" || value.charAt(0) === "@");
+      const valueAt = value.indexOf("@");
+      const secondAt = lastTextHasAt && prevOperator === ")" && valueAt >= 0;
+      const foldingGaps = gapsFolding && _isFoldingGap(tokens.str, gapFrom, tokens.contentStart(i));
+      const domainDot = !secondAt && lastTextOpen && lastTextHasAt && prevOperator === ")" && (lastChars.text === "." || value.charAt(0) === ".");
+      const localDot = lastChars.text === "." || value.charAt(0) === ".";
+      const localJoin = state === "text" && !insideQuotes && lastTextOpen && !lastTextHasAt && prevOperator === ")" && localDot && valueAt >= 0;
+      const crossesBreak = (domainDot || localJoin) && _hasHardBreak(tokens.str, textEnd, tokens.contentStart(i));
+      if (crossesBreak) {
+        data.textBroken = true;
+      }
+      const joinsDomain = domainDot && foldingGaps && !crossesBreak;
+      const joinsLocal = localJoin && foldingGaps && !crossesBreak;
+      if (state === "text" && !insideQuotes && commentGlued && lastTextOpen && !lastTextHasAt && prevOperator === ")" && prevNoBreak && !localDot && valueAt > 0 && _isAtextCode(value.charCodeAt(0))) {
+        data.ambiguous = true;
+      }
+      const joins = joinsDomain || joinsLocal || !secondAt && prevNoBreak && parts.length > 0 && (prevOperator !== ")" || lastChars[state] === "@" || value.charAt(0) === "@");
+      if (joins && state === "text" && !insideQuotes && lastTextPureQuoted && valueAt < 0 && data.text[data.text.length - 1].indexOf("@") >= 0) {
+        data.quotedAtGlued = true;
+      }
+      if (state === "text" && !insideQuotes) {
+        lastTextAts = _countAddrSpecAts(value, joins ? lastTextAts : 0, joins && lastChars.text === "@");
+        if (lastTextAts < 0) {
+          data.textSecondAt = true;
+          lastTextAts = 0;
+        }
+      } else if (state === "text" && !joins) {
+        lastTextAts = 0;
+      }
       if (joins) {
         const last = data[state].length - 1;
         if (state === "text" && !insideQuotes) {
@@ -4895,25 +5141,36 @@ function _collectAddressParts(tokens, from, to) {
         }
         data[state][last] += value;
         lastChars[state] = value.charAt(value.length - 1);
-        if (state === "text" && insideQuotes) {
-          data.textWasQuoted[last] = true;
+        if (state === "text") {
+          if (insideQuotes) {
+            data.textWasQuoted[last] = true;
+          }
+          data.textEndsDot[last] = !insideQuotes && lastChars.text === ".";
         }
       } else {
         data[state].push(value);
         lastChars[state] = value.charAt(value.length - 1);
         if (state === "text") {
           data.textWasQuoted.push(insideQuotes || opensAfterEmptyQuotedString);
+          data.textEndsDot.push(!insideQuotes && lastChars.text === ".");
           data.quotedLocalAt.push(opensAfterEmptyQuotedString && value.charAt(0) === "@" ? 0 : -1);
           lastTextPureQuoted = insideQuotes;
         }
       }
       if (state === "text") {
-        lastTextHasAt = joins && lastTextHasAt || !insideQuotes && value.indexOf("@") >= 0;
+        if (data.address.length && valueAt >= 0) {
+          data.atAfterAddress = true;
+        }
+        lastTextHasAt = joins && lastTextHasAt || !insideQuotes && valueAt >= 0;
         lastTextOpen = true;
         gapFrom = tokens.contentEnd(i);
+        textEnd = gapFrom;
         gapsFolding = true;
       }
     }
+  }
+  if (state === "comment" && data.comment.length && data.comment[data.comment.length - 1].indexOf("@") >= 0) {
+    data.atAfterAddress = true;
   }
   let textFromComment = false;
   if (!data.text.length && data.comment.length) {
@@ -4926,14 +5183,22 @@ function _collectAddressParts(tokens, from, to) {
 function _groupName(tokens, from, to) {
   return _collectAddressParts(tokens, from, to).data.text.join(" ");
 }
+function _entryText(tokens, from, to) {
+  return tokens.str.slice(tokens.contentStart(from), tokens.contentEnd(to - 1)).replace(/[\x00-\x08\x0e-\x1f]+/g, "").replace(/\s+/g, " ");
+}
 function _handleAddress(tokens, from, to) {
   const collected = _collectAddressParts(tokens, from, to);
   const data = collected.data;
   let textFromComment = collected.textFromComment;
   const addressComments = [];
   const addressParts = [];
+  let noMailbox = data.ambiguous || data.atAfterAddress;
   for (const part of data.address) {
     const stripped = _stripAddressComments(part);
+    noMailbox = noMailbox || stripped.ambiguous;
+    if (addressParts.length && part.indexOf("@") >= 0 && (stripped.address !== addressParts[0] || stripped.comments.some((text) => text.indexOf("@") >= 0))) {
+      noMailbox = true;
+    }
     for (const comment of stripped.comments) {
       addressComments.push(comment);
     }
@@ -4942,15 +5207,22 @@ function _handleAddress(tokens, from, to) {
     }
   }
   data.address = addressParts;
-  if (!data.address.length && data.text.length && !textFromComment) {
+  const fromText = !data.address.length && data.text.length > 0 && !textFromComment;
+  noMailbox = noMailbox || fromText && (data.quotedAtGlued || data.textBroken || data.textSecondAt);
+  let addressRun = -1;
+  if (fromText) {
     const candidates = data.text.map((part) => _collapseAtSpacing(part));
     for (let i = 0; i < data.text.length; i++) {
       const local = data.quotedLocalAt[i];
       const quotedLocal = data.textWasQuoted[i] && local >= 0 && QUOTED_LOCAL_DOMAIN.test(data.text[i].slice(local)) ? _quoteLocalPart(data.text[i]) : "";
       if (quotedLocal || !data.textWasQuoted[i] && _isAddrSpec(candidates[i])) {
+        noMailbox = noMailbox || i > 0 && data.textEndsDot[i - 1];
+        noMailbox = noMailbox || _dotAtEdge(candidates[i], "", i + 1 < data.text.length && !data.textWasQuoted[i + 1] ? data.text[i + 1] : "");
+        addressRun = i;
         data.address = [quotedLocal || candidates[i]];
         data.text.splice(i, 1);
         data.textWasQuoted.splice(i, 1);
+        data.textEndsDot.splice(i, 1);
         data.quotedLocalAt.splice(i, 1);
         break;
       }
@@ -4967,8 +5239,14 @@ function _handleAddress(tokens, from, to) {
             const match = LOOSE_TEXT_ADDR.exec(part);
             if (match) {
               data.address = [match[0].trim()];
+              addressRun = i;
               extracted = true;
               remainder = part.slice(0, at) + " " + part.slice(at + match[0].length);
+              const before = part.slice(0, at).trimEnd();
+              noMailbox = noMailbox || before.endsWith(".") || !before && i > 0 && data.textEndsDot[i - 1];
+              const after = part.slice(at + match[0].length).trimStart();
+              const nextRun = i + 1 < data.text.length && !data.textWasQuoted[i + 1] ? data.text[i + 1] : "";
+              noMailbox = noMailbox || _dotAtEdge(data.address[0], "", after || nextRun);
             }
           }
           data.text[i] = remainder.trim();
@@ -4979,6 +5257,10 @@ function _handleAddress(tokens, from, to) {
       }
     }
   }
+  if (data.address.length && fromText) {
+    const found = data.address[0];
+    noMailbox = noMailbox || found.charAt(0) === "." || data.text.some((part, k) => (k >= addressRun || !data.textWasQuoted[k]) && part !== found && part.indexOf("@") >= 0);
+  }
   if (!data.text.length && data.comment.length) {
     data.text = data.comment;
     data.comment = [];
@@ -4987,16 +5269,32 @@ function _handleAddress(tokens, from, to) {
     data.text = data.text.concat(data.address.splice(1));
   }
   const addressFromQuotedText = !data.address.length && data.textWasQuoted.some((wasQuoted) => wasQuoted);
+  if (addressFromQuotedText) {
+    let lastAt = -1;
+    data.text.forEach((part, k) => {
+      if (part.indexOf("@") >= 0) {
+        lastAt = k;
+      }
+    });
+    const next = lastAt >= 0 ? data.text[lastAt + 1] : void 0;
+    if (next !== void 0 && (data.text[lastAt].trimEnd().endsWith(".") || next.trimStart().startsWith("."))) {
+      noMailbox = true;
+    }
+  }
   data.text = data.text.join(" ");
   data.address = data.address.join(" ");
   if (addressFromQuotedText && data.text.indexOf("@") >= 0) {
     data.address = _quoteLocalPart(_joinAtSpacing(data.text, _domainAt(data.text)));
     data.text = "";
   }
-  _recoverAddrSpec(data);
+  noMailbox = _recoverAddrSpec(data) || noMailbox;
   if (!data.text && addressComments.length) {
     data.text = addressComments.join(" ");
     textFromComment = true;
+  }
+  noMailbox = noMailbox || _localHoldsAt(data.address || (textFromComment ? "" : data.text));
+  if (noMailbox) {
+    return { address: "", name: _entryText(tokens, from, to) };
   }
   const address = {
     address: data.address || (textFromComment ? "" : data.text) || "",
@@ -5059,7 +5357,7 @@ class Tokenizer {
     const slots = list.slots;
     let kept = 0;
     for (let i = 0, count = list.length; i < count; i++) {
-      const kind = slots[i * 3];
+      let kind = slots[i * 3];
       let start = slots[i * 3 + 1];
       let end = slots[i * 3 + 2];
       if (kind & TOKEN_DIRTY) {
@@ -5068,6 +5366,9 @@ class Tokenizer {
           continue;
         }
         list.cleaned.set(kept, value);
+        if (!(kind & TOKEN_ESCAPES) && _hasHardBreak(str, list.contentStart(i), list.contentEnd(i))) {
+          kind |= TOKEN_BROKEN;
+        }
       } else if (!(kind & TOKEN_OPERATOR)) {
         while (start < end && _isSpaceCode(str.charCodeAt(start))) {
           start++;
@@ -5274,12 +5575,12 @@ class Tokenizer {
     this.innerEscaped = false;
   }
 }
-function _mergeNameFragments(list) {
+function _mergeNameFragments(list, whole) {
   const merged = [];
   for (let i = list.length - 1; i >= 0; i--) {
     const current = list[i];
     const next = merged.length ? merged[merged.length - 1] : null;
-    if (next && current.address === "" && current.name && !current.group && next.address && next.name) {
+    if (next && current.address === "" && current.name && !current.group && !whole.has(current) && next.address && next.name) {
       next.name = current.name + ", " + next.name;
     } else {
       merged.push(current);
@@ -5292,6 +5593,7 @@ function _parseAddressList(str) {
   const parsedAddresses = [];
   let group = null;
   let members = [];
+  const whole = /* @__PURE__ */ new Set();
   let from = 0;
   for (let i = 0, len = tokens.length; i <= len; i++) {
     const operator = i < len ? tokens.operatorAt(i) : "";
@@ -5308,6 +5610,9 @@ function _parseAddressList(str) {
     }
     if (i > from) {
       const address = _handleAddress(tokens, from, i);
+      if (!address.address && _indexOfAt(tokens.str, tokens.contentStart(from), tokens.contentEnd(i - 1)) >= 0) {
+        whole.add(address);
+      }
       if (group) {
         members.push(address);
       } else {
@@ -5316,12 +5621,12 @@ function _parseAddressList(str) {
     }
     from = i + 1;
     if (group && (operator === ";" || i === len)) {
-      group.group = _mergeNameFragments(members);
+      group.group = _mergeNameFragments(members, whole);
       parsedAddresses.push(group);
       group = null;
     }
   }
-  return _mergeNameFragments(parsedAddresses);
+  return _mergeNameFragments(parsedAddresses, whole);
 }
 function addressparser(str, options) {
   const parsedAddresses = _parseAddressList(str);
@@ -8345,15 +8650,15 @@ class Mail extends EventEmitter {
           });
         }
         removeAbortListener();
-        this.transporter.send(mail, (...args) => {
-          if (args[0]) {
+        this.transporter.send(mail, (err3, info) => {
+          if (err3) {
             this.logger.error({
-              err: args[0],
+              err: err3,
               tnx: "transport",
               action: "send"
-            }, "Send Error: %s", args[0].message);
+            }, "Send Error: %s", err3.message);
           }
-          finish(...args);
+          finish(err3 || null, info);
         });
       });
     });
@@ -11524,6 +11829,12 @@ const services = {
   "SendPulse": {
     "description": "SendPulse",
     "host": "smtp-pulse.com",
+    "port": 465,
+    "secure": true
+  },
+  "Sequenzy": {
+    "description": "Sequenzy",
+    "host": "smtp.sequenzy.com",
     "port": 465,
     "secure": true
   },
