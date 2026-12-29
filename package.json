@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build && node scripts/add-security-headers.mjs && node scripts/fix-worker-config.mjs",
+    "build": "vite build && node scripts/add-security-headers.mjs && node scripts/fix-worker-config.mjs && node scripts/init-d1.mjs",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
     "lint": "eslint .",
