@@ -1,5 +1,6 @@
 import { adminBootstrapPassword, cloudflareEnv, dbPath } from "./config";
 import { hashPassword } from "./auth";
+import { seedEditorialArticles } from "./editorial";
 
 /** Resultado de uma escrita SQL (compatível com D1 e node:sqlite). */
 export interface RunResult {
@@ -316,6 +317,8 @@ async function initialize(driver: SqlDriver) {
   await ensureColumn(driver, "articles", "featured", "INTEGER NOT NULL DEFAULT 0");
   await ensureColumn(driver, "users", "session_version", "INTEGER NOT NULL DEFAULT 0");
   await seed(driver);
+  // Conteúdo editorial oficial do blog (idempotente e versionado).
+  await seedEditorialArticles(driver);
 }
 
 let driverPromise: Promise<SqlDriver> | null = null;
